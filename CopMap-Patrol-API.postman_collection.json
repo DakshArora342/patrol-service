@@ -1,0 +1,212 @@
+{
+  "info": {
+    "name": "CopMap Patrol Service",
+    "description": "API collection for the CopMap Patrol & Nakabandi backend microservice.\n\nFLOW:\n1. Create patrol plan (SHO/SI)\n2. Assign officers\n3. Start patrol\n4. Officer confirms duty\n5. Live telemetry pings\n6. Offline batch sync (dead zone scenario)\n7. Close patrol\n\nAll mutating requests include Idempotency-Key header.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8080" },
+    { "key": "patrol_id", "value": "patrol-seed-001" },
+    { "key": "officer_id", "value": "constable-faridabad-001" },
+    { "key": "sho_id", "value": "sho-faridabad-001" },
+    { "key": "si_id", "value": "si-faridabad-001" },
+    { "key": "assignment_id", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/actuator/health",
+        "description": "Verify service is running and MongoDB + Redis connections are healthy."
+      }
+    },
+    {
+      "name": "1. Create Patrol Plan",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/api/patrols",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-Officer-Id", "value": "{{si_id}}" },
+          { "key": "X-Officer-Role", "value": "SI" },
+          { "key": "Idempotency-Key", "value": "create-patrol-{{$guid}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"stationCode\": \"FAR-SADAR\",\n  \"type\": \"FOOT_PATROL\",\n  \"waypoints\": [\n    {\n      \"label\": \"NIT Market Gate\",\n      \"latitude\": 28.3670,\n      \"longitude\": 77.3220,\n      \"sequenceOrder\": 1,\n      \"reachRadiusMeters\": 50\n    },\n    {\n      \"label\": \"Old Faridabad Chowk\",\n      \"latitude\": 28.3710,\n      \"longitude\": 77.3180,\n      \"sequenceOrder\": 2,\n      \"reachRadiusMeters\": 50\n    }\n  ],\n  \"boundary\": {\n    \"type\": \"Polygon\",\n    \"coordinates\": [[[77.318, 28.364],[77.325, 28.364],[77.325, 28.375],[77.318, 28.375],[77.318, 28.364]]]\n  },\n  \"scheduledStart\": \"2026-03-26T08:00:00Z\",\n  \"scheduledEnd\": \"2026-03-26T14:00:00Z\",\n  \"briefingNotes\": \"Weekend market patrol. Two waypoint passes minimum.\"\n}"
+        },
+        "description": "Creates a patrol plan. Only SI rank or above can do this.\nThe Idempotency-Key prevents duplicate patrols if the network drops after form submit."
+      }
+    },
+    {
+      "name": "2. Assign Officer to Patrol",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/api/patrols/{{patrol_id}}/assignments",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-Officer-Id", "value": "{{sho_id}}" },
+          { "key": "X-Officer-Role", "value": "SHO" },
+          { "key": "Idempotency-Key", "value": "assign-{{officer_id}}-{{patrol_id}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"officerId\": \"constable-faridabad-001\",\n  \"role\": \"FIELD_OFFICER\",\n  \"sectorId\": null\n}"
+        },
+        "description": "Assigns Constable Sharma to the patrol.\nInternally acquires a Redlock on the officer to prevent double-assignment.\nTry calling this twice with the same Idempotency-Key — should get same response."
+      }
+    },
+    {
+      "name": "3. Start Patrol",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/api/patrols/{{patrol_id}}/start",
+        "header": [
+          { "key": "X-Officer-Id", "value": "{{sho_id}}" },
+          { "key": "X-Officer-Role", "value": "SHO" },
+          { "key": "Idempotency-Key", "value": "start-patrol-{{patrol_id}}" }
+        ],
+        "description": "Transitions patrol from PLANNED → ACTIVE.\nRecords actualStart timestamp and appends to audit trail."
+      }
+    },
+    {
+      "name": "4. Officer Confirms Duty",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/api/patrols/{{patrol_id}}/assignments/{{assignment_id}}/confirm",
+        "header": [
+          { "key": "X-Officer-Id", "value": "{{officer_id}}" },
+          { "key": "Idempotency-Key", "value": "confirm-duty-{{assignment_id}}" }
+        ],
+        "description": "Officer confirms they have reported to duty location.\nTransitions assignment from ASSIGNED → ACTIVE.\nUpdate assignment_id variable from the assign response."
+      }
+    },
+    {
+      "name": "5a. Live Telemetry Ping",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/api/telemetry",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-Officer-Id", "value": "{{officer_id}}" },
+          { "key": "Idempotency-Key", "value": "ping-{{$guid}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"officerId\": \"constable-faridabad-001\",\n  \"patrolId\": \"patrol-seed-001\",\n  \"assignmentId\": \"{{assignment_id}}\",\n  \"latitude\": 28.3680,\n  \"longitude\": 77.3210,\n  \"batteryPercent\": 74,\n  \"networkType\": \"CELLULAR_4G\",\n  \"accuracyMeters\": 12.5,\n  \"deviceTimestamp\": \"2026-03-26T09:15:00Z\"\n}"
+        },
+        "description": "Single live location ping from an online officer.\nUpdates Redis GEO state, triggers geofence check, persists to MongoDB."
+      }
+    },
+    {
+      "name": "5b. Live Ping — GPS Fix Failure (should 400)",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/api/telemetry",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-Officer-Id", "value": "{{officer_id}}" },
+          { "key": "Idempotency-Key", "value": "bad-ping-{{$guid}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"officerId\": \"constable-faridabad-001\",\n  \"patrolId\": \"patrol-seed-001\",\n  \"latitude\": 0.0,\n  \"longitude\": 0.0,\n  \"batteryPercent\": 74,\n  \"networkType\": \"CELLULAR_4G\",\n  \"accuracyMeters\": 999.0,\n  \"deviceTimestamp\": \"2026-03-26T09:15:05Z\"\n}"
+        },
+        "description": "Tests coordinate validation — (0, 0) is a GPS fix failure and must be rejected with 400."
+      }
+    },
+    {
+      "name": "5c. Log Vehicle Check (Nakabandi)",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/api/patrols/{{patrol_id}}/vehicle-checks",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-Officer-Id", "value": "{{officer_id}}" },
+          { "key": "Idempotency-Key", "value": "vehicle-check-{{$guid}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"vehicleNumber\": \"HR-38-XY-9012\",\n  \"vehicleType\": \"SUV\",\n  \"isSuspicious\": true,\n  \"notes\": \"Driver acting nervous, expired RC.\"\n}"
+        },
+        "description": "Logs a vehicle check during a Nakabandi operation. Appends directly to the operation's audit trail."
+      }
+    },
+    {
+      "name": "6. Offline Batch Sync",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/api/telemetry/sync",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-Officer-Id", "value": "{{officer_id}}" },
+          { "key": "Idempotency-Key", "value": "sync-batch-{{$guid}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"events\": [\n    {\n      \"officerId\": \"constable-faridabad-001\",\n      \"patrolId\": \"patrol-seed-001\",\n      \"latitude\": 28.3695,\n      \"longitude\": 77.3200,\n      \"batteryPercent\": 68,\n      \"networkType\": \"OFFLINE\",\n      \"accuracyMeters\": 25.0,\n      \"deviceTimestamp\": \"2026-03-26T09:30:00Z\"\n    },\n    {\n      \"officerId\": \"constable-faridabad-001\",\n      \"patrolId\": \"patrol-seed-001\",\n      \"latitude\": 28.3702,\n      \"longitude\": 77.3190,\n      \"batteryPercent\": 65,\n      \"networkType\": \"OFFLINE\",\n      \"accuracyMeters\": 20.0,\n      \"deviceTimestamp\": \"2026-03-26T09:45:00Z\"\n    },\n    {\n      \"officerId\": \"constable-faridabad-001\",\n      \"patrolId\": \"patrol-seed-001\",\n      \"latitude\": 28.3710,\n      \"longitude\": 77.3185,\n      \"batteryPercent\": 62,\n      \"networkType\": \"CELLULAR_2G\",\n      \"accuracyMeters\": 18.0,\n      \"deviceTimestamp\": \"2026-03-26T10:00:00Z\"\n    }\n  ]\n}"
+        },
+        "description": "Simulates an officer who was in a dead zone for 30 minutes.\nEvents are sorted by deviceTimestamp internally.\nDuplicates are skipped. Only latest position is applied to Redis GEO.\nNo geofence alerts are fired for offline events."
+      }
+    },
+    {
+      "name": "7. Close Patrol",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/api/patrols/{{patrol_id}}/close?note=Patrol%20completed%20normally",
+        "header": [
+          { "key": "X-Officer-Id", "value": "{{sho_id}}" },
+          { "key": "X-Officer-Role", "value": "SHO" },
+          { "key": "Idempotency-Key", "value": "close-patrol-{{patrol_id}}" }
+        ],
+        "description": "Closes the patrol.\nRelieved all active assignments.\nDeletes Redis GEO state for this patrol.\nAppends closure to audit trail."
+      }
+    },
+    {
+      "name": "Get Patrol Details",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/patrols/{{patrol_id}}",
+        "header": [
+          { "key": "X-Officer-Id", "value": "{{sho_id}}" }
+        ],
+        "description": "Fetch patrol including full audit trail and route waypoints."
+      }
+    },
+    {
+      "name": "List Active Patrols for Station",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/api/patrols?stationCode=FAR-SADAR&status=ACTIVE",
+          "query": [
+            { "key": "stationCode", "value": "FAR-SADAR" },
+            { "key": "status", "value": "ACTIVE" }
+          ]
+        },
+        "header": [
+          { "key": "X-Officer-Id", "value": "{{sho_id}}" }
+        ],
+        "description": "Live monitoring dashboard call — lists all ACTIVE patrols for a station."
+      }
+    },
+    {
+      "name": "[Edge Case] Assign Same Officer Twice — should 409",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/api/patrols/{{patrol_id}}/assignments",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-Officer-Id", "value": "{{sho_id}}" },
+          { "key": "Idempotency-Key", "value": "double-assign-test-{{$guid}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"officerId\": \"constable-faridabad-001\",\n  \"role\": \"FIELD_OFFICER\"\n}"
+        },
+        "description": "After completing step 2, try assigning the same officer again.\nShould return 409 CONFLICT: 'Officer is already on active duty'."
+      }
+    }
+  ]
+}

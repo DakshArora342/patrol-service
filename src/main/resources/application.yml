@@ -1,0 +1,45 @@
+spring:
+  application:
+    name: copmap-patrol-service
+
+  data:
+    mongodb:
+      uri: ${MONGO_URI:mongodb://localhost:27017/copmap}
+      database: ${MONGO_DB:copmap}
+
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
+  # Disable Spring's default Redis auto-configuration since
+  # we're managing the connection through Redisson
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+
+server:
+  port: ${PORT:8080}
+  # Compress API responses — telemetry responses are repetitive JSON
+  compression:
+    enabled: true
+    min-response-size: 512
+
+# Actuator: expose health and info only
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+
+logging:
+  level:
+    in.copmap: ${LOG_LEVEL:INFO}
+    # Set to DEBUG in dev to see all Redisson operations
+    org.redisson: WARN
+    org.springframework.data.mongodb: WARN
+  pattern:
+    # Include thread and class for easier production log parsing
+    console: "%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"

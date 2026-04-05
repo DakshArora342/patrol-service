@@ -1,0 +1,69 @@
+services:
+
+  # ── MongoDB ──────────────────────────────────────────────────────────────────
+  mongo:
+    image: mongo:7.0
+    container_name: copmap-mongo
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_DATABASE: copmap
+    volumes:
+      - mongo_data:/data/db
+      # Seed script runs once on first container creation
+      - ./docker/mongo-init.js:/docker-entrypoint-initdb.d/01-seed.js:ro
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Redis ─────────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7.2-alpine
+    container_name: copmap-redis
+    ports:
+      - "6379:6379"
+    # Persistence: RDB snapshot every 60s if ≥1 key changed.
+    # This prevents losing the idempotency cache on a container restart.
+    # In production, use Redis Sentinel or Cluster for HA.
+    command: redis-server --save 60 1 --loglevel warning
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # ── Patrol Service ────────────────────────────────────────────────────────────
+  patrol:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: copmap-patrol
+    ports:
+      - "8080:8080"
+    environment:
+      MONGO_URI: mongodb://mongo:27017/copmap
+      MONGO_DB: copmap
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      SPRING_PROFILE: local
+      LOG_LEVEL: DEBUG
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s  # give Spring Boot time to start up
+
+volumes:
+  mongo_data:
+  redis_data:
